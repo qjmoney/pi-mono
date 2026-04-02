@@ -80,6 +80,97 @@ function identityConverter(messages: AgentMessage[]): Message[] {
 	return messages.filter((m) => m.role === "user" || m.role === "assistant" || m.role === "toolResult") as Message[];
 }
 
+function createLegacyEditTool(): AgentTool<any, { count: number }> {
+	const replaceSchema = Type.Object({ oldText: Type.String(), newText: Type.String() });
+	const toolSchema = Type.Object({ edits: Type.Array(replaceSchema) });
+	return {
+		name: "edit",
+		label: "Edit",
+		description: "Edit tool",
+		parameters: toolSchema,
+		prepareArguments(args) {
+			if (!args || typeof args !== "object") {
+				return args as { edits: { oldText: string; newText: string }[] };
+			}
+			const input = args as {
+				path?: string;
+				edits?: Array<{ oldText: string; newText: string }>;
+				oldText?: string;
+				newText?: string;
+			};
+			if (typeof input.oldText !== "string" || typeof input.newText !== "string") {
+				return args as { edits: { oldText: string; newText: string }[] };
+			}
+			return {
+				...(typeof input.path === "string" ? { path: input.path } : {}),
+				edits: [...(input.edits ?? []), { oldText: input.oldText, newText: input.newText }],
+			};
+		},
+		async execute(_toolCallId, params) {
+			return {
+				content: [{ type: "text", text: `edited ${params.edits.length}` }],
+				details: { count: params.edits.length },
+			};
+		},
+	};
+}
+
+async function collectEventsForSingleToolCall(tool: AgentTool<any>, arguments_: Record<string, unknown>): Promise<AgentEvent[]> {
+	const context: AgentContext = {
+		systemPrompt: "",
+		messages: [],
+		tools: [tool],
+	};
+	const config: AgentLoopConfig = {
+		model: createModel(),
+		convertToLlm: identityConverter,
+	};
+	let callIndex = 0;
+	const stream = agentLoop([createUserMessage("edit something")], context, config, undefined, () => {
+		const mockStream = new MockAssistantStream();
+		queueMicrotask(() => {
+			if (callIndex === 0) {
+				mockStream.push({
+					type: "done",
+					reason: "toolUse",
+					message: createAssistantMessage(
+						[{ type: "toolCall", id: "tool-1", name: tool.name, arguments: arguments_ }],
+						"toolUse",
+					),
+				});
+			} else {
+				mockStream.push({
+					type: "done",
+					reason: "stop",
+					message: createAssistantMessage([{ type: "text", text: "done" }]),
+				});
+			}
+			callIndex++;
+		});
+		return mockStream;
+	});
+	const events: AgentEvent[] = [];
+	for await (const event of stream) {
+		events.push(event);
+	}
+	return events;
+}
+
+function getAssistantToolCall(events: AgentEvent[]) {
+	const assistantMessageEnd = events.find(
+		(event): event is Extract<AgentEvent, { type: "message_end" }> =>
+			event.type === "message_end" && event.message.role === "assistant",
+	);
+	expect(assistantMessageEnd).toBeDefined();
+	const assistantMessage = assistantMessageEnd!.message as AssistantMessage;
+	const toolCall = assistantMessage.content.find(
+		(content): content is Extract<AssistantMessage["content"][number], { type: "toolCall" }> =>
+			content.type === "toolCall",
+	);
+	expect(toolCall).toBeDefined();
+	return toolCall!;
+}
+
 describe("agentLoop with AgentMessage", () => {
 	it("should emit events with AgentMessage types", async () => {
 		const context: AgentContext = {
@@ -450,110 +541,26 @@ describe("agentLoop with AgentMessage", () => {
 	});
 
 	it("should normalize prepared tool arguments in the final assistant message and tool events", async () => {
-		const replaceSchema = Type.Object({ oldText: Type.String(), newText: Type.String() });
-		const toolSchema = Type.Object({ edits: Type.Array(replaceSchema) });
-		const tool: AgentTool<typeof toolSchema, { count: number }> = {
-			name: "edit",
-			label: "Edit",
-			description: "Edit tool",
-			parameters: toolSchema,
-			prepareArguments(args) {
-				if (!args || typeof args !== "object") {
-					return args as { edits: { oldText: string; newText: string }[] };
-				}
-				const input = args as {
-					path?: string;
-					edits?: Array<{ oldText: string; newText: string }>;
-					oldText?: string;
-					newText?: string;
-				};
-				if (typeof input.oldText !== "string" || typeof input.newText !== "string") {
-					return args as { edits: { oldText: string; newText: string }[] };
-				}
-				return {
-					...(typeof input.path === "string" ? { path: input.path } : {}),
-					edits: [...(input.edits ?? []), { oldText: input.oldText, newText: input.newText }],
-				};
-			},
-			async execute(_toolCallId, params) {
-				return {
-					content: [{ type: "text", text: `edited ${params.edits.length}` }],
-					details: { count: params.edits.length },
-				};
-			},
-		};
-
-		const context: AgentContext = {
-			systemPrompt: "",
-			messages: [],
-			tools: [tool],
-		};
-
-		const userPrompt: AgentMessage = createUserMessage("edit something");
-		const config: AgentLoopConfig = {
-			model: createModel(),
-			convertToLlm: identityConverter,
-		};
-
-		let callIndex = 0;
-		const streamFn = () => {
-			const stream = new MockAssistantStream();
-			queueMicrotask(() => {
-				if (callIndex === 0) {
-					const message = createAssistantMessage(
-						[
-							{
-								type: "toolCall",
-								id: "tool-1",
-								name: "edit",
-								arguments: { path: "file.txt", oldText: "before", newText: "after" },
-							},
-						],
-						"toolUse",
-					);
-					stream.push({ type: "done", reason: "toolUse", message });
-				} else {
-					const message = createAssistantMessage([{ type: "text", text: "done" }]);
-					stream.push({ type: "done", reason: "stop", message });
-				}
-				callIndex++;
-			});
-			return stream;
-		};
-
-		const events: AgentEvent[] = [];
-		const stream = agentLoop([userPrompt], context, config, undefined, streamFn);
-		for await (const event of stream) {
-			events.push(event);
-		}
-
-		const assistantMessageEnd = events.find(
-			(event): event is Extract<AgentEvent, { type: "message_end" }> =>
-				event.type === "message_end" && event.message.role === "assistant",
-		);
-		expect(assistantMessageEnd).toBeDefined();
-		const assistantMessage = assistantMessageEnd!.message as AssistantMessage;
-		const toolCall = assistantMessage.content.find(
-			(content): content is Extract<AssistantMessage["content"][number], { type: "toolCall" }> =>
-				content.type === "toolCall",
-		);
-		expect(toolCall).toBeDefined();
-		expect(toolCall!.arguments).toEqual({
+		const expectedArgs = {
 			path: "file.txt",
 			edits: [{ oldText: "before", newText: "after" }],
+		};
+		const events = await collectEventsForSingleToolCall(createLegacyEditTool(), {
+			path: "file.txt",
+			oldText: "before",
+			newText: "after",
 		});
-		expect(toolCall!.arguments).not.toHaveProperty("oldText");
-		expect(toolCall!.arguments).not.toHaveProperty("newText");
+
+		const toolCall = getAssistantToolCall(events);
+		expect(toolCall.arguments).toEqual(expectedArgs);
+		expect(toolCall.arguments).not.toHaveProperty("oldText");
+		expect(toolCall.arguments).not.toHaveProperty("newText");
 
 		const toolStart = events.find(
 			(event): event is Extract<AgentEvent, { type: "tool_execution_start" }> =>
 				event.type === "tool_execution_start",
 		);
-		expect(toolStart).toBeDefined();
-		expect(toolStart?.args).toEqual({
-			path: "file.txt",
-			edits: [{ oldText: "before", newText: "after" }],
-		});
+		expect(toolStart?.args).toEqual(expectedArgs);
 	});
 
 	it("should execute tool calls in parallel and emit tool results in source order", async () => {

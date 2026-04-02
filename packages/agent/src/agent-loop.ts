@@ -305,7 +305,7 @@ async function streamAssistantResponse(
 			case "done":
 			case "error": {
 				const rawFinalMessage = await response.result();
-				const finalMessage = normalizeAssistantToolCalls(rawFinalMessage, context.tools);
+				const finalMessage = prepareAssistantMessageToolCalls(rawFinalMessage, context.tools);
 				if (addedPartial) {
 					context.messages[context.messages.length - 1] = finalMessage;
 				} else {
@@ -321,7 +321,7 @@ async function streamAssistantResponse(
 	}
 
 	const rawFinalMessage = await response.result();
-	const finalMessage = normalizeAssistantToolCalls(rawFinalMessage, context.tools);
+	const finalMessage = prepareAssistantMessageToolCalls(rawFinalMessage, context.tools);
 	if (addedPartial) {
 		context.messages[context.messages.length - 1] = finalMessage;
 	} else {
@@ -471,7 +471,10 @@ function prepareToolCallArguments(tool: AgentTool<any>, toolCall: AgentToolCall)
 	};
 }
 
-function normalizeAssistantToolCalls(message: AssistantMessage, tools: AgentTool<any>[] | undefined): AssistantMessage {
+function prepareAssistantMessageToolCalls(
+	message: AssistantMessage,
+	tools: AgentTool<any>[] | undefined,
+): AssistantMessage {
 	if (!tools || tools.length === 0) {
 		return message;
 	}
