@@ -109,6 +109,22 @@ type RenderableEditArgs = {
 	edits?: Edit[];
 };
 
+function prepareRenderableEditArgs(args: RenderableEditArgs | undefined): RenderableEditArgs | undefined {
+	if (!args) {
+		return undefined;
+	}
+
+	const prepared = prepareEditArguments(args);
+	if (prepared === args) {
+		return args;
+	}
+
+	return {
+		...prepared,
+		file_path: args.file_path,
+	};
+}
+
 function formatEditCall(
 	args: RenderableEditArgs | undefined,
 	theme: typeof import("../../modes/interactive/theme/theme.js").theme,
@@ -278,12 +294,14 @@ export function createEditToolDefinition(
 			);
 		},
 		renderCall(args, theme, context) {
+			const preparedArgs = prepareRenderableEditArgs(args as RenderableEditArgs | undefined);
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(formatEditCall(args, theme));
+			text.setText(formatEditCall(preparedArgs, theme));
 			return text;
 		},
 		renderResult(result, _options, theme, context) {
-			const output = formatEditResult(context.args, result as any, theme, context.isError);
+			const preparedArgs = prepareRenderableEditArgs(context.args as RenderableEditArgs | undefined);
+			const output = formatEditResult(preparedArgs, result as any, theme, context.isError);
 			if (!output) {
 				const component = (context.lastComponent as Container | undefined) ?? new Container();
 				component.clear();
